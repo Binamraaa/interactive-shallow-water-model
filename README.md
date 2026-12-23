@@ -31,7 +31,7 @@ It solves the **linear** shallow water equations:
 
 Here `u` and `v` are the flow east and north, `h` the height above level, `H` the depth, `g` gravity, `f = 2Ω sin(latitude)` the effect of Earth's spin, `r` friction and `W` the wind.
 
-**What it leaves out:** it is linear, so waves pass through each other unchanged. The sea floor is flat, and waves never break. It suits waves much smaller than the water is deep.
+**What it leaves out:** it is linear, so waves pass through each other unchanged. The sea floor is flat, and waves never break. It suits waves that are much lower than the water is deep, and many times longer than it is deep.
 
 **What is exaggerated:** by default, `f` changes with latitude far more than on Earth, so that Rossby waves are visible on a 200 km map. "Earth's real change" is there too, but its effect is too small to see.
 
