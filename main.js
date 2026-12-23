@@ -1,471 +1,287 @@
-console.log("main.js loaded");
+// Page logic: reads the settings, runs the Python model in Pyodide and draws it with Plotly.
+const { FIELDS, MODES, readNumber, waveSpeed, chooseStep, formatTime } = window.Settings;
+const el = (id) => document.getElementById(id);
 
-// --- Global Variables ---
+const NUMBER_INPUTS = {
+    ncol: 'ncol', dX: 'dX', dT: 'dT', ntAnim: 'ntAnim', G: 'G', HBackground: 'HBackground',
+    dragConst: 'dragConst', meanLatitude: 'meanLatitude', betaFactor: 'betaFactor',
+    fixedZmin: 'zminInput', fixedZmax: 'zmaxInput',
+};
+const CHOICES = { initialPerturbation: 'initialPerturbation', windScheme: 'windScheme', rotationScheme: 'rotationScheme' };
+const SWITCHES = { horizontalWrap: 'horizontalWrap', autoStep: 'autoStep', useFixedScale: 'fixedScaleCheckbox' };
+const BLOWN_UP = 1e4; // metres; waves here start near 1 m
+
+const runButton = el('runButton');
+const stopButton = el('stopButton');
+const chart = el('plotlyChart');
+
 let pyodide = null;
-let pythonScript = null;
-let simulationState = { params: {}, isRunning: false, currentStep: 0, totalStepsInFrame: 5, animationFrameId: null };
-let defaultParamsFromPython = {};
-let pyodideReady = false; // Flag for full init complete
+let ready = false;
+let defaults = {};
+let params = {};
+let running = false;
+let currentStep = 0;
+let frameRequest = null;
+let pendingWaves = [];
 
-// --- DOM Elements ---
-const runButton = document.getElementById('runButton');
-const stopButton = document.getElementById('stopButton');
-const statusElem = document.getElementById('status');
-const simTimeElem = document.getElementById('simTime');
-const chartElem = document.getElementById('plotlyChart');
-// Input elements
-const ncolInput = document.getElementById('ncol');
-const perturbationSelect = document.getElementById('initialPerturbation');
-const dtInput = document.getElementById('dT');
-const rotationSchemeSelect = document.getElementById('rotationScheme');
-const horizontalWrapCheckbox = document.getElementById('horizontalWrap');
-const dxInput = document.getElementById('dX');
-const gInput = document.getElementById('G');
-const hBackgroundInput = document.getElementById('HBackground');
-const dragConstInput = document.getElementById('dragConst');
-const meanLatitudeInput = document.getElementById('meanLatitude');
-const betaFactorInput = document.getElementById('betaFactor');
-const ntAnimInput = document.getElementById('ntAnim');
-const windSchemeSelect = document.getElementById('windScheme');
-// Viz Controls
-const fixedScaleCheckbox = document.getElementById('fixedScaleCheckbox');
-const zminInput = document.getElementById('zminInput');
-const zmaxInput = document.getElementById('zmaxInput');
-// Modal elements
-const helpButton = document.getElementById('helpButton');
-const helpModal = document.getElementById('helpModal');
-const helpModalOverlay = document.getElementById('helpModalOverlay');
-const closeHelpModalButton = document.getElementById('closeHelpModal');
-const closeHelpModalButtonBottom = document.getElementById('closeHelpModalBottom');
-
-
-// --- Pyodide Initialization ---
-async function loadPyodideAndRunPython() {
-    statusElem.textContent = 'Status: Loading Pyodide engine...';
-    console.log('Loading Pyodide...');
-    try {
-        if (typeof window.loadPyodide !== 'function') throw new Error("loadPyodide function not found.");
-        pyodide = await window.loadPyodide();
-        console.log('Pyodide loaded.');
-
-        statusElem.textContent = 'Status: Loading NumPy...';
-        await pyodide.loadPackage("numpy");
-        console.log('NumPy loaded.');
-
-        statusElem.textContent = 'Status: Fetching script...';
-        const response = await fetch('shallow_water_model.py');
-        if (!response.ok) throw new Error(`HTTP error fetching script! status: ${response.status}`);
-        pythonScript = await response.text();
-        console.log('Script fetched.');
-
-        statusElem.textContent = 'Status: Executing script...';
-        await pyodide.runPythonAsync(pythonScript);
-        console.log('Script executed.');
-
-        const defaultsProxy = pyodide.globals.get('DEFAULT_PARAMS');
-        if (!defaultsProxy) throw new Error("Could not get DEFAULT_PARAMS from Python.");
-        defaultParamsFromPython = defaultsProxy.toJs();
-        defaultsProxy.destroy();
-        if (defaultParamsFromPython instanceof Map) {
-             defaultParamsFromPython = Object.fromEntries(defaultParamsFromPython);
-        }
-        console.log("Defaults fetched:", defaultParamsFromPython);
-         if (typeof defaultParamsFromPython.dX !== 'number' || typeof defaultParamsFromPython.ncol !== 'number' || typeof defaultParamsFromPython.dT !== 'number') {
-                console.warn("Critical default parameters (dX, ncol, dT) might be missing or invalid!");
-         }
-
-        simulationState.params = { ...defaultParamsFromPython };
-        updateUIFromParams(simulationState.params);
-
-        statusElem.textContent = 'Status: Ready.';
-        runButton.disabled = false;
-        setControlsEnabled(true);
-        pyodideReady = true; // <-- Set readiness flag
-
-    } catch (error) {
-        console.error('Initialization failed:', error);
-        statusElem.textContent = `Status: Error loading: ${error.message}`;
-        runButton.disabled = true; stopButton.disabled = true; setControlsEnabled(false);
-        pyodideReady = false; // Ensure flag is false on error
+// --- Settings ---
+function readSettings() {
+    const settings = { interpolateRotation: defaults.interpolateRotation ?? true };
+    const errors = [];
+    for (const [name, id] of Object.entries(NUMBER_INPUTS)) {
+        const { value, error } = readNumber(name, el(id).value);
+        el(id).setAttribute('aria-invalid', String(Boolean(error)));
+        if (error) errors.push(error);
+        else settings[name] = value;
     }
+    for (const [name, id] of Object.entries(CHOICES)) settings[name] = el(id).value;
+    for (const [name, id] of Object.entries(SWITCHES)) settings[name] = el(id).checked;
+    if (settings.useFixedScale && settings.fixedZmin >= settings.fixedZmax) {
+        errors.push('Fixed min must be below fixed max.');
+        el('zminInput').setAttribute('aria-invalid', 'true');
+    }
+    return { settings, errors };
 }
 
-// --- Simulation Control ---
-function startSimulation() {
-    // --- Add check for pyodide readiness ---
-    if (simulationState.isRunning || !pyodideReady) {
-         console.warn("startSimulation called before Pyodide was fully ready or while already running.");
-         return;
+function showDefaults() {
+    for (const [name, id] of Object.entries(NUMBER_INPUTS)) {
+        el(id).value = Number((defaults[name] / (FIELDS[name].scale ?? 1)).toPrecision(10));
     }
-    console.log('%cStartSimulation: Function entered.', 'color: blue; font-weight: bold;');
-    statusElem.textContent = 'Status: Initializing simulation...';
-    simulationState.isRunning = true;
-    runButton.disabled = true;
-    stopButton.disabled = false;
-    setControlsEnabled(false);
-
-    console.log('StartSimulation: Reading parameters from UI...');
-    readParametersFromUI();
-    console.log('StartSimulation: Parameters set:', JSON.stringify(simulationState.params, null, 2));
-
-    Plotly.purge(chartElem);
-
-    console.log("StartSimulation: Attempting Python initialization...");
-    try {
-        console.log('StartSimulation: Setting current_params_js in Pyodide...');
-        pyodide.globals.set('current_params_js', simulationState.params);
-        console.log('StartSimulation: current_params_js set.');
-
-        console.log('StartSimulation: Executing Python init block...');
-        const pythonInitCode = `
-import numpy as np
-#print('Python: Running initialization block...')
-current_params = current_params_js.to_py() if hasattr(current_params_js, 'to_py') else dict(current_params_js)
-#print(f'Python: Params received: dX={current_params.get("dX")}, dT={current_params.get("dT")}')
-
-U_global_py, V_global_py, H_global_py = initialize_state(current_params)
-coriolis_f_global_py, _ = calculate_coriolis_parameter(current_params)
-wind_U_global_py = calculate_wind_forcing(current_params)
-
-# Results U_global_py etc are now in Python's global scope
-#print('Python: Initialization complete.')
-`;
-        pyodide.runPython(pythonInitCode); // Run sync
-        console.log("StartSimulation: Python initialization block executed.");
-
-        // --- Verification ---
-        const requiredGlobals = ['U_global_py', 'V_global_py', 'H_global_py', 'coriolis_f_global_py', 'wind_U_global_py'];
-        const missingGlobals = requiredGlobals.filter(key => !pyodide.globals.has(key));
-        if (missingGlobals.length > 0) {
-             throw new Error(`Python initialization did not set expected global variables. Missing: ${missingGlobals.join(', ')}.`);
-        }
-        console.log("StartSimulation: Verified Python globals seem to be set.");
-
-        simulationState.currentStep = 0;
-        updateSimTimeDisplay();
-
-        console.log("StartSimulation: Plotting initial state...");
-        plotCurrentState();
-        console.log("StartSimulation: Initial state plotted.");
-
-        statusElem.textContent = 'Status: Running...';
-        console.log("StartSimulation: Requesting first animation frame...");
-        if (simulationState.animationFrameId) cancelAnimationFrame(simulationState.animationFrameId);
-        simulationState.animationFrameId = requestAnimationFrame(animationLoop);
-        console.log("StartSimulation: Animation loop initiated.");
-
-    } catch(error) {
-        console.error("!!!!!!!!! Error during simulation initialization !!!!!!!!!", error);
-        console.error("Full Error Object:", error);
-        statusElem.textContent = `Status: Error initializing: ${error.message?.split('\n')[0] ?? error}`;
-        stopSimulation();
-    }
+    for (const [name, id] of Object.entries(CHOICES)) el(id).value = defaults[name];
+    for (const [name, id] of Object.entries(SWITCHES)) el(id).checked = defaults[name];
 }
 
-
-function stopSimulation() {
-    if (!simulationState.isRunning && simulationState.animationFrameId === null) return;
-    console.log('%cStopping simulation...', 'color: red; font-weight: bold;');
-    simulationState.isRunning = false;
-    if (simulationState.animationFrameId) {
-        cancelAnimationFrame(simulationState.animationFrameId);
-        simulationState.animationFrameId = null;
-        console.log('Animation frame cancelled.');
-    }
-    runButton.disabled = false; stopButton.disabled = true;
-    statusElem.textContent = 'Status: Stopped.';
-    setControlsEnabled(true);
+function applyMode() {
+    const mode = MODES[el('waveMode').value];
+    if (mode) for (const [name, value] of Object.entries(mode)) el(NUMBER_INPUTS[name]).value = value;
+    updateReadouts();
 }
 
-// *** Refined animationLoop with Detailed Logging ***
-function animationLoop() {
-    if (!simulationState.isRunning) {
-        console.log("animationLoop: exiting because isRunning is false.");
-        simulationState.animationFrameId = null; return;
+function updateReadouts() {
+    const { settings, errors } = readSettings();
+    const match = Object.entries(MODES).find(([, mode]) => mode.G === settings.G);
+    el('waveMode').value = match ? match[0] : 'custom';
+    const stepInfo = el('stepInfo');
+    if (errors.length) {
+        el('waveInfo').textContent = '';
+        stepInfo.textContent = errors.join(' ');
+        stepInfo.classList.add('warning');
+        return;
     }
-    // Add a timestamp for performance debugging if needed later
-    // const frameStartTime = performance.now();
-    console.log(`%c--- animationLoop: Frame Start (Sim Step ${simulationState.currentStep}) ---`, 'color: green');
-
-    try {
-        // 1. Prepare Python execution environment
-        // console.log("animationLoop: Setting JS params for Python..."); // Can be verbose
-        pyodide.globals.set('current_params_js', simulationState.params);
-        pyodide.globals.set('n_steps_to_run', simulationState.totalStepsInFrame);
-
-        // Verify necessary globals exist *before* running step code
-        const requiredGlobals = ['U_global_py', 'V_global_py', 'H_global_py', 'coriolis_f_global_py', 'wind_U_global_py'];
-         if (requiredGlobals.some(key => !pyodide.globals.has(key))) {
-            throw new Error(`Cannot run step. Missing required Python globals.`);
-         }
-         // console.log("animationLoop: Verified required Python globals exist."); // Can be verbose
-
-         // === ADDED: Log a sample value BEFORE stepping ===
-         let h_center_before = 'N/A';
-         try {
-            const h_proxy_before = pyodide.globals.get('H_global_py');
-            if(h_proxy_before) {
-                const r = Math.floor(simulationState.params.ncol / 2);
-                const c = Math.floor(simulationState.params.ncol / 2);
-                 // Accessing single element might be faster than .toJs()
-                if (r < h_proxy_before.shape[0] && c < h_proxy_before.shape[1]) {
-                     h_center_before = h_proxy_before.get([r,c]); // Get value at center
-                     if(typeof h_center_before?.toFixed === 'function') h_center_before = h_center_before.toFixed(6);
-                }
-                h_proxy_before.destroy(); // Destroy proxy immediately
-            }
-         } catch (e) { console.warn("Could not get H value before step:", e); }
-         console.log(`animationLoop: H[center] BEFORE python step: ${h_center_before}`);
-         // === END ADDED LOG ===
-
-        // 2. Run Simulation Steps in Python
-        // console.log("animationLoop: Executing pythonStepCode..."); // Can be verbose
-        const pythonStepCode = `
-current_params = current_params_js.to_py() if hasattr(current_params_js, 'to_py') else dict(current_params_js)
-coriolis_f = coriolis_f_global_py
-wind_U = wind_U_global_py
-U = U_global_py
-V = V_global_py
-H = H_global_py
-
-for i in range(n_steps_to_run):
-    U, V, H = step_rk4(U, V, H, current_params, coriolis_f, wind_U)
-
-# Assign results back to the global Pyodide variables
-U_global_py = U
-V_global_py = V
-H_global_py = H
-# Assigning back ensures the global references are updated if step_rk4 returned new objects
-        `;
-        pyodide.runPython(pythonStepCode);
-        // console.log("animationLoop: Python execution finished."); // Can be verbose
-
-        simulationState.currentStep += simulationState.totalStepsInFrame;
-
-        // === ADDED: Log a sample value AFTER stepping ===
-         let h_center_after = 'N/A';
-         try {
-            const h_proxy_after = pyodide.globals.get('H_global_py');
-             if(h_proxy_after) {
-                const r = Math.floor(simulationState.params.ncol / 2);
-                const c = Math.floor(simulationState.params.ncol / 2);
-                if (r < h_proxy_after.shape[0] && c < h_proxy_after.shape[1]) {
-                    h_center_after = h_proxy_after.get([r,c]);
-                    if(typeof h_center_after?.toFixed === 'function') h_center_after = h_center_after.toFixed(6);
-                }
-                h_proxy_after.destroy();
-            }
-         } catch (e) { console.warn("Could not get H value after step:", e); }
-         console.log(`animationLoop: H[center] AFTER python step: ${h_center_after}`);
-         // === END ADDED LOG ===
-
-
-        // 3. Plot the Updated State
-        // console.log("animationLoop: Calling plotCurrentState..."); // Can be verbose
-        plotCurrentState(); // This reads the updated H_global_py
-
-        // 4. Update Time Display
-        updateSimTimeDisplay();
-
-        // 5. Request Next Frame if still running
-        if (simulationState.isRunning) {
-             simulationState.animationFrameId = requestAnimationFrame(animationLoop);
-        } else {
-            console.log("animationLoop: isRunning is false after plot/update, stopping loop.");
-            simulationState.animationFrameId = null;
-        }
-
-    } catch(error) {
-        console.error("!!!!!!!!! Error during simulation step (animationLoop) !!!!!!!!!", error);
-        if (error.stack) { console.error("JS Stack Trace:", error.stack); }
-        if (error.name === 'PythonError' && error.message) { console.error("Python Traceback:\n" + error.message); }
-        statusElem.textContent = `Status: Error running step: ${error.message?.split('\n')[0] ?? error}`;
-        stopSimulation();
-    }
-    // const frameEndTime = performance.now();
-    // console.log(`%c--- animationLoop: Frame End (Took: ${(frameEndTime-frameStartTime).toFixed(1)}ms) ---`, 'color: green'); // Optional performance log
+    const speed = waveSpeed(settings);
+    const kmh = speed * 3.6;
+    const width = settings.ncol * settings.dX;
+    el('waveInfo').textContent = `Wave speed: ${speed.toPrecision(3)} m/s (${kmh >= 10 ? kmh.toFixed(0) : kmh.toFixed(1)} km/h). `
+        + `Crossing the ${Math.round(width / 1000)} km map takes ${formatTime(width / speed)}.`;
+    const step = chooseStep(settings);
+    const seconds = (value) => `${value < 10 ? value.toFixed(1) : Math.floor(value)} s`;
+    let text = `Longest stable step: ${seconds(step.limit)}. `;
+    if (step.unstable) text += `Your ${seconds(step.dT)} step is too long, so the model will blow up.`;
+    else if (step.lowered) text += `Using ${seconds(step.dT)} instead of ${seconds(settings.dT)}.`;
+    else text += `Using ${seconds(step.dT)}.`;
+    stepInfo.textContent = text;
+    stepInfo.classList.toggle('warning', step.unstable);
 }
 
-
-// --- UI Interaction (Keep previous corrected versions) ---
-function readParametersFromUI() { /* ... From previous version ... */
-    const params = simulationState.params;
-    const defaultParams = defaultParamsFromPython || {};
-    const safeParseInt = (element, defaultValue) => element ? (parseInt(element.value) || defaultValue) : defaultValue;
-    const safeParseFloat = (element, defaultValue) => element ? (parseFloat(element.value) || defaultValue) : defaultValue;
-
-    params.ncol = safeParseInt(ncolInput, defaultParams.ncol);
-    params.dX = safeParseFloat(dxInput, defaultParams.dX / 1000.0) * 1000.0;
-    params.dT = safeParseFloat(dtInput, defaultParams.dT);
-    params.ntAnim = safeParseInt(ntAnimInput, defaultParams.ntAnim);
-    params.initialPerturbation = perturbationSelect.value || defaultParams.initialPerturbation;
-    params.G = safeParseFloat(gInput, defaultParams.G * 1e4) / 1e4;
-    params.HBackground = safeParseFloat(hBackgroundInput, defaultParams.HBackground);
-    params.dragConst = safeParseFloat(dragConstInput, defaultParams.dragConst * 1e7) / 1e7;
-    params.horizontalWrap = horizontalWrapCheckbox.checked;
-    params.windScheme = windSchemeSelect.value || defaultParams.windScheme;
-    params.rotationScheme = rotationSchemeSelect.value || defaultParams.rotationScheme;
-    params.meanLatitude = safeParseFloat(meanLatitudeInput, defaultParams.meanLatitude);
-    params.betaFactor = safeParseFloat(betaFactorInput, defaultParams.betaFactor);
-
-    if (params.ncol <= 0) params.ncol = defaultParams.ncol ?? 32;
-    if (params.dX <= 0) params.dX = defaultParams.dX ?? 20000.0;
-    if (params.dT <= 0) params.dT = defaultParams.dT ?? 150;
-    if (params.ntAnim <= 0) params.ntAnim = defaultParams.ntAnim ?? 5;
-    if (params.HBackground <= 0) params.HBackground = defaultParams.HBackground ?? 1000.0;
-    if (params.dragConst < 0) params.dragConst = defaultParams.dragConst ?? 5e-7;
-
-    params.interpolateRotation = defaultParams.interpolateRotation ?? true;
-    params.useFixedScale = fixedScaleCheckbox.checked;
-    params.fixedZmin = safeParseFloat(zminInput, -0.5);
-    params.fixedZmax = safeParseFloat(zmaxInput, 0.5);
-    if (isNaN(params.fixedZmin)) params.fixedZmin = -0.5;
-    if (isNaN(params.fixedZmax)) params.fixedZmax = 0.5;
-
-    simulationState.totalStepsInFrame = params.ntAnim;
+function setStatus(text, isWarning = false) {
+    el('status').textContent = `Status: ${text}`;
+    el('status').classList.toggle('warning', isWarning);
 }
 
-function updateUIFromParams(params) { /* ... From previous version ... */
-     if (!params) return;
-     ncolInput.value = params.ncol;
-     dxInput.value = params.dX / 1000.0;
-     dtInput.value = params.dT;
-     ntAnimInput.value = params.ntAnim;
-     perturbationSelect.value = params.initialPerturbation;
-     gInput.value = params.G * 1e4;
-     hBackgroundInput.value = params.HBackground;
-     dragConstInput.value = params.dragConst * 1e7;
-     horizontalWrapCheckbox.checked = params.horizontalWrap;
-     windSchemeSelect.value = params.windScheme;
-     rotationSchemeSelect.value = params.rotationScheme;
-     meanLatitudeInput.value = params.meanLatitude;
-     betaFactorInput.value = params.betaFactor;
-     const useFixed = params.useFixedScale ?? false;
-     fixedScaleCheckbox.checked = useFixed;
-     zminInput.value = params.fixedZmin ?? -0.5;
-     zmaxInput.value = params.fixedZmax ?? 0.5;
-     zminInput.disabled = !useFixed;
-     zmaxInput.disabled = !useFixed;
-     console.log("UI updated from params");
- }
-
-function setControlsEnabled(isEnabled) { /* ... From previous version ... */
-    const container = document.querySelector('.main-container');
-    if (!container) return;
-    const controls = container.querySelectorAll('input:not(#runButton):not(#stopButton), select');
-    controls.forEach(input => {
-        let shouldBeDisabled = !isEnabled;
-        if (input.id === 'zminInput' || input.id === 'zmaxInput') {
-            if (!fixedScaleCheckbox.checked) { shouldBeDisabled = true; }
-        }
-        input.disabled = shouldBeDisabled;
+function enableControls(enabled) {
+    document.querySelectorAll('.main-container input, .main-container select').forEach((input) => {
+        if (input.id === 'showArrows') return; // safe to change at any time
+        const unusedScale = (input.id === 'zminInput' || input.id === 'zmaxInput') && !el('fixedScaleCheckbox').checked;
+        input.disabled = !enabled || unusedScale;
     });
-    console.log(`Controls ${isEnabled ? 'Enabled' : 'Disabled'}`);
 }
 
-function updateSimTimeDisplay() { /* ... From previous version ... */
-    const currentDT = simulationState.params?.dT || defaultParamsFromPython?.dT || 150;
-    const model_time_days = simulationState.currentStep * currentDT / 86400.0;
-    simTimeElem.textContent = `Simulation Time: ${model_time_days.toFixed(2)} days`;
-}
-
-
-// --- Plotting (Keep previous corrected version) ---
-function plotCurrentState() { /* ... From previous version ... */
-    if (!pyodide || typeof pyodide.globals?.get !== 'function' || !pyodide.globals.has('H_global_py')) { return; }
+// --- Running the model ---
+async function loadModel() {
     try {
-        const H_proxy = pyodide.globals.get('H_global_py');
-        if (!H_proxy) { return; }
-        // Optimization: Check if shape exists before accessing potentially large data
-        const H_shape = H_proxy.shape;
-        if (!H_shape || H_shape.length !== 2) { H_proxy.destroy(); return;}
-        // Proceed with conversion and plotting
-        const H_js = H_proxy.toJs({create_proxies: false});
-        H_proxy.destroy();
+        setStatus('Loading Python...');
+        pyodide = await window.loadPyodide();
+        setStatus('Loading NumPy...');
+        await pyodide.loadPackage('numpy');
+        const response = await fetch('shallow_water_model.py');
+        if (!response.ok) throw new Error(`could not fetch the model (${response.status})`);
+        await pyodide.runPythonAsync(await response.text());
+        const proxy = pyodide.globals.get('DEFAULT_PARAMS');
+        defaults = proxy.toJs({ dict_converter: Object.fromEntries });
+        proxy.destroy();
+        showDefaults();
+        enableControls(true);
+        updateReadouts();
+        runButton.disabled = false;
+        ready = true;
+        setStatus('Ready.');
+    } catch (error) {
+        fail('Could not load the model', error);
+    }
+}
 
-        if (!H_js || H_js.length === 0) { return; }
-        const ncol = simulationState.params?.ncol;
-        if (typeof ncol !== 'number' || ncol <= 0) { return; }
-        const H_plot_data = H_js.map(row => row.slice(0, ncol));
+function fail(what, error) {
+    console.error(what, error);
+    stop();
+    setStatus(`${what}: ${String(error.message ?? error).trim().split('\n').pop()}`, true);
+}
 
-        let zmin_final, zmax_final;
-        const useFixed = simulationState.params?.useFixedScale;
-        const fixedZmin = simulationState.params?.fixedZmin;
-        const fixedZmax = simulationState.params?.fixedZmax;
+function start() {
+    if (running || !ready) return;
+    const { settings, errors } = readSettings();
+    if (errors.length) { setStatus(errors[0], true); return; }
+    params = { ...settings, dT: chooseStep(settings).dT };
+    try {
+        pyodide.globals.set('params_js', params);
+        pyodide.runPython(`
+params = params_js.to_py() if hasattr(params_js, 'to_py') else dict(params_js)
+U, V, H = initialize_state(params)
+coriolis_f, _ = calculate_coriolis_parameter(params)
+wind_U = calculate_wind_forcing(params)
+`);
+        currentStep = 0;
+        pendingWaves = [];
+        running = true;
+        runButton.disabled = true;
+        stopButton.disabled = false;
+        enableControls(false);
+        draw();
+        setStatus('Running...');
+        frameRequest = requestAnimationFrame(frame);
+    } catch (error) {
+        fail('Could not start', error);
+    }
+}
 
-        if (useFixed && typeof fixedZmin === 'number' && typeof fixedZmax === 'number') {
-            zmin_final = fixedZmin; zmax_final = fixedZmax;
-        } else {
-             let h_min_plot = Infinity, h_max_plot = -Infinity; let hasFinite = false;
-            for (const row of H_plot_data) { if (!row || typeof row.slice !== 'function') continue; for (const val of row) { if(isFinite(val)){ if (val < h_min_plot) h_min_plot = val; if (val > h_max_plot) h_max_plot = val; hasFinite = true; } } }
-            const fallbackRange = 0.1;
-            if (!hasFinite || Math.abs(h_max_plot - h_min_plot) < 1e-9) { zmin_final = -fallbackRange; zmax_final = fallbackRange; }
-            else { const h_range = Math.max(fallbackRange, h_max_plot - h_min_plot); const h_center = (h_max_plot + h_min_plot) / 2.0; const range_multiplier = 0.7; zmin_final = h_center - h_range * range_multiplier; zmax_final = h_center + h_range * range_multiplier; }
+function stop() {
+    if (frameRequest) cancelAnimationFrame(frameRequest);
+    frameRequest = null;
+    if (!running) return;
+    running = false;
+    runButton.disabled = false;
+    stopButton.disabled = true;
+    enableControls(true);
+    setStatus('Stopped. Run starts again from the beginning.');
+}
+
+function frame() {
+    if (!running) return;
+    try {
+        for (const [row, col] of pendingWaves) pyodide.runPython(`add_wave(H, ${row}, ${col}, params)`);
+        pendingWaves = [];
+        const highest = pyodide.runPython(`
+with np.errstate(all='ignore'):
+    for _ in range(${params.ntAnim}):
+        U, V, H = step_rk4(U, V, H, params, coriolis_f, wind_U)
+float(np.max(np.abs(H))) if np.isfinite(H).all() else float('inf')
+`);
+        currentStep += params.ntAnim;
+        if (highest > BLOWN_UP) {
+            stop();
+            setStatus(`The model blew up after ${currentStep} steps because the time step is too long.`, true);
+            return;
         }
-
-        const trace = { z: H_plot_data, type: 'heatmap', colorscale: 'YlGnBu', reversescale: true, zmin: zmin_final, zmax: zmax_final, zsmooth: 'best', colorbar: { title: 'Height (m)', titleside: 'right' } };
-        const layout = { title: `Shallow Water Height Anomaly (Step ${simulationState.currentStep})`, yaxis: { scaleanchor: "x", scaleratio: 1, title: 'Y Index', autorange: 'reversed' }, xaxis: { constrain: "domain", title: 'X Index' }, margin: { l: 60, r: 20, b: 50, t: 50, pad: 4 } };
-        Plotly.react(chartElem, [trace], layout);
-
-    } catch (error) { console.error("!!!!!!!!! Error during plotting !!!!!!!!!", error); statusElem.textContent = `Status: Error plotting: ${error.message?.split('\n')[0] ?? error}`; stopSimulation(); }
-}
-
-// --- Modal Functionality ---
-function openHelpModal() {
-    if(helpModal && helpModalOverlay) {
-        helpModalOverlay.classList.remove('hidden');
-        helpModal.classList.remove('hidden');
-    }
-}
-function closeHelpModal() {
-     if(helpModal && helpModalOverlay) {
-        helpModalOverlay.classList.add('hidden');
-        helpModal.classList.add('hidden');
+        draw();
+        frameRequest = requestAnimationFrame(frame);
+    } catch (error) {
+        fail('Could not run a step', error);
     }
 }
 
-// --- Event Listeners (Keep previous corrected versions) ---
-runButton.addEventListener('click', () => {
-    console.log('%cRun button CLICKED!', 'color: orange; font-weight: bold;');
-    startSimulation();
-});
-stopButton.addEventListener('click', stopSimulation);
-fixedScaleCheckbox.addEventListener('change', () => { /* ... */
-    const isChecked = fixedScaleCheckbox.checked;
-    zminInput.disabled = !isChecked;
-    zmaxInput.disabled = !isChecked;
-    readParametersFromUI();
-    if (!simulationState.isRunning && simulationState.currentStep > 0) { plotCurrentState(); }
-    else if (simulationState.isRunning){ console.log("Fixed scale checkbox changed while running..."); }
-});
-helpButton.addEventListener('click', openHelpModal);
-closeHelpModalButton.addEventListener('click', closeHelpModal);
-closeHelpModalButtonBottom.addEventListener('click', closeHelpModal);
-helpModalOverlay.addEventListener('click', closeHelpModal);
-
-
-// --- Initial Load Sequence (Keep as is) ---
-document.addEventListener('DOMContentLoaded', () => { /* ... calls initializeApp which calls loadPyodideAndRunPython ... */
-    console.log("DOM Content Loaded. Initializing App...");
-    runButton.disabled = true; stopButton.disabled = true; setControlsEnabled(false);
-    statusElem.textContent = 'Status: Waiting for Pyodide...';
-    initializeApp(); // Make sure initializeApp calls loadPyodideAndRunPython
-});
-
-function initializeApp() { // Ensure this function exists from previous debug step
-    console.log("initializeApp called.");
-    let attempt = 0; const maxAttempts = 10; const interval = 500;
-    function tryLoad() {
-        if (typeof window.loadPyodide === 'function') {
-            console.log("loadPyodide function found. Starting load process.");
-            loadPyodideAndRunPython();
-        } else if (attempt < maxAttempts) {
-            attempt++; console.log(`loadPyodide not ready, attempt ${attempt}/${maxAttempts}. Retrying...`);
-            setTimeout(tryLoad, interval);
-        } else {
-            console.error("loadPyodide failed after multiple attempts.");
-            statusElem.textContent = 'Status: Error - Failed to load Pyodide library.';
-        }
-    }
-    setTimeout(tryLoad, 100);
+// --- Drawing ---
+function fromPython(expression) {
+    const proxy = pyodide.runPython(expression);
+    const value = proxy.toJs();
+    proxy.destroy();
+    return value;
 }
+
+function colorRange(height) {
+    if (params.useFixedScale) return [params.fixedZmin, params.fixedZmax];
+    let low = Infinity, high = -Infinity;
+    for (const row of height) for (const value of row) { low = Math.min(low, value); high = Math.max(high, value); }
+    const middle = (low + high) / 2;
+    const reach = 0.7 * Math.max(0.1, high - low);
+    return [middle - reach, middle + reach];
+}
+
+function arrowTrace(kmPerCell) {
+    const every = Math.max(1, Math.round(params.ncol / 14));
+    const first = Math.floor(every / 2);
+    const [east, south] = fromPython(`[a[${first}::${every}, ${first}::${every}].copy() for a in flow_at_centers(U, V)]`);
+    let fastest = 0;
+    east.forEach((row, r) => row.forEach((u, c) => { fastest = Math.max(fastest, Math.hypot(u, south[r][c])); }));
+    const x = [], y = [];
+    if (fastest > 0) {
+        const scale = 0.9 * every * kmPerCell / fastest;
+        east.forEach((row, r) => row.forEach((u, c) => {
+            const dx = u * scale, dy = south[r][c] * scale; // y is km from the north edge, so south is +y
+            if (Math.hypot(dx, dy) < 0.08 * every * kmPerCell) return;
+            const x1 = (first + c * every + 0.5) * kmPerCell + dx / 2;
+            const y1 = (first + r * every + 0.5) * kmPerCell + dy / 2;
+            const barb = (turn) => [x1 - 0.3 * (dx * Math.cos(turn) - dy * Math.sin(turn)), y1 - 0.3 * (dx * Math.sin(turn) + dy * Math.cos(turn))];
+            const [ax, ay] = barb(0.5), [bx, by] = barb(-0.5);
+            x.push(x1 - dx, x1, ax, null, x1, bx, null);
+            y.push(y1 - dy, y1, ay, null, y1, by, null);
+        }));
+    }
+    return { x, y, type: 'scatter', mode: 'lines', line: { color: '#222', width: 1.3 }, hoverinfo: 'skip', showlegend: false };
+}
+
+function draw() {
+    const height = fromPython('H[:, :-1].copy()');
+    const [zmin, zmax] = colorRange(height);
+    const km = params.dX / 1000;
+    const width = params.ncol * km;
+    const centers = Array.from({ length: params.ncol }, (_, i) => (i + 0.5) * km);
+    const traces = [{
+        x: centers, y: centers, z: height, type: 'heatmap', colorscale: 'YlGnBu', reversescale: true,
+        zmin, zmax, zsmooth: 'best', colorbar: { title: 'Height (m)', titleside: 'right' },
+    }];
+    if (el('showArrows').checked) traces.push(arrowTrace(km));
+    const edge = (text, y, yanchor) => ({ text, x: 0.5, xref: 'paper', y, yref: 'paper', yanchor, showarrow: false, font: { size: 14 } });
+    const time = formatTime(currentStep * params.dT);
+    Plotly.react(chart, traces, {
+        title: `Height difference from level after ${time}`,
+        dragmode: false,
+        xaxis: { title: 'Distance east (km)', range: [0, width], constrain: 'domain' },
+        yaxis: { title: 'Distance from the north edge (km)', range: [width, 0], scaleanchor: 'x', constrain: 'domain' },
+        annotations: [edge('<b>North</b>', 1, 'bottom'), edge('<b>South</b>', 0, 'top')],
+        margin: { l: 60, r: 20, b: 60, t: 80, pad: 4 },
+    });
+    el('simTime').textContent = `Simulation Time: ${time}`;
+}
+
+function dropWave(event) {
+    if (!running || event.button !== 0 || !chart._fullLayout) return;
+    const { xaxis, yaxis } = chart._fullLayout;
+    const box = chart.getBoundingClientRect();
+    const km = params.dX / 1000;
+    const col = Math.floor(xaxis.p2d(event.clientX - box.left - xaxis._offset) / km);
+    const row = Math.floor(yaxis.p2d(event.clientY - box.top - yaxis._offset) / km);
+    if (row >= 0 && col >= 0 && row < params.ncol && col < params.ncol) pendingWaves.push([row, col]);
+}
+
+// --- Help window ---
+function showHelp(visible) {
+    el('helpModal').classList.toggle('hidden', !visible);
+    el('helpModalOverlay').classList.toggle('hidden', !visible);
+}
+
+// --- Events ---
+runButton.addEventListener('click', start);
+stopButton.addEventListener('click', stop);
+chart.addEventListener('pointerdown', dropWave, true);
+el('waveMode').addEventListener('change', applyMode);
+document.querySelector('.main-container').addEventListener('input', (event) => {
+    if (event.target.id !== 'waveMode') updateReadouts();
+    if (ready && !running && !readSettings().errors.length) setStatus('Ready.');
+});
+el('fixedScaleCheckbox').addEventListener('change', () => enableControls(!running));
+el('showArrows').addEventListener('change', () => { if (ready && currentStep > 0 && !running) draw(); });
+document.querySelectorAll('form').forEach((form) => form.addEventListener('submit', (event) => event.preventDefault()));
+el('helpButton').addEventListener('click', () => showHelp(true));
+for (const id of ['closeHelpModal', 'closeHelpModalBottom', 'helpModalOverlay']) el(id).addEventListener('click', () => showHelp(false));
+
+enableControls(false);
+loadModel();

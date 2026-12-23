@@ -48,19 +48,21 @@ This repository also includes the original Python script (`original_script/shall
 
 ### Shallow Water Equations
 
-This model solves the non-linear shallow water equations for a single, homogeneous fluid layer using the hydrostatic approximation:
+This model solves the **linear** shallow water equations for a single fluid layer with a flat bottom, using the hydrostatic approximation:
 
-*   **Zonal Momentum (U):** `dU/dT + U*dU/dX + V*dU/dY = +f*V - g*dH'/dX - C_drag*U + F_wind_x`
-*   **Meridional Momentum (V):** `dV/dT + U*dV/dX + V*dV/dY = -f*U - g*dH'/dY - C_drag*V`
-*   **Continuity (Height H'):** `dH'/dT + d(U*H)/dX + d(V*H)/dY = 0` (where `H = H_background + H'` is total depth)
+*   **Zonal Momentum (U):** `dU/dT = +f*V - g*dH'/dX - C_drag*U + F_wind_x`
+*   **Meridional Momentum (V):** `dV/dT = -f*U - g*dH'/dY - C_drag*V`
+*   **Continuity (Height H'):** `dH'/dT = -H_background * (dU/dX + dV/dY)`
 
-*(Note: The current implementation uses a linearized version of the continuity equation `dH'/dT = -H_background * (dU/dX + dV/dY)` and may omit advection terms `U*dU/dX` etc. for simplicity/stability, but the core dynamics of pressure gradient, Coriolis, and divergence are captured).*
+It leaves out advection (`U*dU/dX` and similar terms), sea-floor shape and breaking waves, so it suits waves much smaller than the water is deep.
+
+**Direction:** the top row of the grid is north. In the code `Y` and `V` point south, so the Coriolis parameter there has the opposite sign to the usual `f = 2Ω sin(latitude)`.
 
 **Variables:**
 *   `U, V`: Zonal (East-West) and Meridional (North-South) velocities.
 *   `H'`: Deviation of fluid surface height from the mean background depth `H_background`.
 *   `f`: Coriolis parameter (mimics planetary rotation effect).
-*   `g`: Gravitational acceleration.
+*   `g`: Gravity: 9.8 m/s² for surface waves, or a much smaller "reduced gravity" for internal waves between ocean layers (the default).
 *   `C_drag`: Bottom drag coefficient (linear damping).
 *   `F_wind_x`: Zonal wind forcing term.
 *   `d/dT, d/dX, d/dY`: Derivatives with respect to time and space.
@@ -69,7 +71,7 @@ This model solves the non-linear shallow water equations for a single, homogeneo
 
 *   **Geostrophic Balance:** Tendency for large-scale, slow flows where the pressure gradient force (`g*dH'/dX`) balances the Coriolis force (`f*V`). Flow follows lines of constant height.
 *   **Coriolis Effect:** Apparent force deflecting moving objects on a rotating plane (right in NH, left in SH). Modeled via the parameter `f`.
-*   **Beta-Effect:** The variation of the Coriolis parameter `f` with latitude (`beta = df/dy`). Crucial for Rossby waves. Enabled by 'PlusMinus' or 'WithLatitude' rotation schemes.
+*   **Beta-Effect:** The variation of the Coriolis parameter `f` with latitude (`beta = df/dy`). Crucial for Rossby waves. 'PlusMinus' exaggerates it so Rossby waves are visible. 'With Latitude' uses Earth's real change, which is too slight to see across a small map.
 *   **Waves:**
     *   **Gravity Waves (Poincaré Waves):** Fast waves adjusting pressure/velocity imbalances. Speed ~`sqrt(gH)`.
     *   **Kelvin Waves:** Gravity waves trapped along boundaries (requires walls).
@@ -97,7 +99,7 @@ The model uses a **staggered grid** where variables are located at different poi
   
 *   **H(i, j):** Height defined at cell centers.
 *   **U(i, j):** Zonal Velocity (East-West) defined on the vertical faces (West edge of cell i, j+1).
-*   **V(i, j):** Meridional Velocity (North-South) defined on the horizontal faces (South edge of cell i, j).
+*   **V(i, j):** Meridional Velocity (North-South) defined on the horizontal faces (North edge of cell i, j).
 *   Variables in `[]` are "ghost" points used for boundary calculations. The extra H column `H(i,3)` is also a ghost column matching `H(i,0)` when using periodic wrap (`horizontalWrap=True`).       
 
 ## Features ✨
@@ -152,22 +154,24 @@ The original script (`original_script/shallow_water_ref.py`) runs locally and us
 
 Parameters adjustable in the web interface:
 
+*   **Kind of Wave:**
+    *   `Mode`: Internal ocean waves (reduced gravity) or surface waves / tsunami (9.8 m/s²). Also sets the depth, grid and time step.
 *   **Grid & Time:**
     *   `Grid Size (N x N)`: Simulation resolution (NxN cells).
     *   `Grid Spacing (dX - km)`: Physical size of cells. Affects stability (smaller `dX` needs smaller `dT`).
-    *   `Time Step (dT - secs)`: Duration of simulation time steps. Governed by the CFL stability condition.
+    *   `Time Step (dT - secs)`: Duration of simulation time steps. Must stay below about `dX / sqrt(gH)`; `Automatic Safe Step` keeps it at 70 % of that limit or less.
     *   `Steps per Frame`: Number of `dT` steps calculated between plot updates. Affects animation speed.
 *   **Initial State & Physics:**
     *   `Initial Condition`: Starting shape of `H'` (`Tower`, `NSGradient`, `EWGradient`, `Random`).
-    *   `Gravity (G - m/s² x10⁻⁴)`: Affects wave speed (`sqrt(gH)`). Value in UI is scaled.
+    *   `Gravity (m/s²)`: Affects wave speed (`sqrt(gH)`).
     *   `Mean Depth (H - m)`: Background water depth. Affects wave speed.
     *   `Drag Coeff (x10⁻⁷ /s)`: Linear bottom friction strength. Value in UI is scaled.
     *   `Periodic E-W`: Toggles between a periodic channel (checked) and a closed basin with walls (unchecked).
 *   **Wind Forcing:**
     *   `Wind Forcing`: Type of external wind stress (`Off`, `Uniform`, `Curled`).
 *   **Rotation:**
-    *   `Rotation Scheme`: How the Coriolis parameter `f` varies (`Off`, `Uniform` f-plane, `PlusMinus`/`WithLatitude` beta-plane).
-    *   `Mean Latitude (°N)`: Reference latitude for calculating `f`.
+    *   `Rotation Scheme`: How the Coriolis parameter `f` varies (`Off`, `Uniform`, `PlusMinus` with an exaggerated change with latitude, `With Latitude` with Earth's real change).
+    *   `Mean Latitude (°N)`: Latitude of the middle of the map; sets the strength of `f` in every scheme.
     *   `Beta Factor`: Strength of `df/dy` for the `PlusMinus` scheme.
 *   **Visualization:**
     *   `Use Fixed Scale`: Toggles dynamic color scaling vs. fixed `Min/Max`.
@@ -182,9 +186,9 @@ Use the interactive tool to investigate:
 1.  **Geostrophic Adjustment:** Start with `Tower`, `PlusMinus Rotation`. Observe the initial outward flow deflect into rotation. Compare with `Rotation Scheme: Off`.
 2.  **Gravity/Poincaré Waves:** Watch ripples spread from the `Tower`. Change `G` or `HBackground` to see how wave speed changes.
 3.  **Kelvin Waves:** Uncheck `Periodic E-W` (basin mode), start with `Tower`. Look for waves propagating along the boundaries.
-4.  **Rossby Waves:** Use `PlusMinus` or `WithLatitude` rotation. Try `Random` initial conditions or `NSGradient`. Look for slow, large-scale westward propagation patterns (may need longer runs/lower `ntAnim`).
+4.  **Rossby Waves:** Start with `Tower` and `PlusMinus` and run for 10 simulated days or more. The bump left after the first waves drifts slowly west.
 5.  **Wind-Driven Gyres:** Uncheck `Periodic E-W` (basin), select `Curled` wind, maybe reduce `Drag Coeff`. Run for longer to see large-scale circulation develop.
-6.  **Stability (CFL):** Gradually increase `dT` for a given `ncol` and `dX`. Find the point where the simulation becomes unstable (e.g., shows extreme values or NaNs). How does this point change if you decrease `dX`?
+6.  **Stability (CFL):** Turn off `Automatic Safe Step` and choose the surface wave mode. Gradually increase `dT` for a given `ncol` and `dX`. Find the point where the simulation becomes unstable (e.g., shows extreme values or NaNs). How does this point change if you decrease `dX`?
 
 ## Technical Details
 
@@ -193,6 +197,15 @@ Use the interactive tool to investigate:
 *   **Web Execution:** Pyodide compiles Python/NumPy to WebAssembly, running directly in the browser.
 *   **Visualization:** Plotly.js JavaScript library (`heatmap` trace type).
 *   **Interface:** HTML, CSS, JavaScript.
+
+## Tests
+
+Needs Python with NumPy, and Node:
+
+```bash
+python -m unittest discover tests
+node --test tests/settings.test.js
+```
 
 ## Contributing
 

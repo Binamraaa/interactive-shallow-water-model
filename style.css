@@ -375,3 +375,9 @@ header button#helpButton:hover {
     font-size: 0.9em;
     color: var(--light-text);
 }
+
+/* --- Live readouts and messages --- */
+.readout { margin: 0 0 15px 0; font-size: 0.9em; }
+.readout.warning, #status.warning { color: #a71d2a; font-weight: 600; }
+.map-hint { margin: 0 0 10px 0; font-size: 0.9em; }
+input[aria-invalid="true"] { border-color: var(--danger-color) !important; outline: 1px solid var(--danger-color); }

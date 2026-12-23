@@ -9,42 +9,53 @@ print("Python: shallow_water_model.py parsing started...")
 # -------------------------------------
 # Physics and Numerics Functions
 # -------------------------------------
+# Map orientation: row 0 is the NORTH edge and rows count southward, so a positive V flows
+# SOUTH. Because y points south, the Coriolis parameter used here is MINUS the usual
+# f = 2*Omega*sin(latitude): negative in the Northern Hemisphere, where flow turns to its right.
+EARTH_OMEGA = 7.2921e-5  # Earth's rotation rate, rad/s
+METERS_PER_DEGREE = 110.e3  # metres in one degree of latitude
+
+
 def calculate_coriolis_parameter(params):
-    """Calculates the Coriolis parameter f for each row."""
-    # Use .get() for safer access to parameters
-    nrow = params.get("ncol", 32) # Default ncol if missing
-    dX = params.get("dX")
-    meanLatitude = params.get("meanLatitude")
+    """Returns (coriolis, latitude in degrees) for each row, north to south."""
+    nrow = params.get("ncol", 40)
+    dX = params["dX"]
+    meanLatitude = params["meanLatitude"]
+    scheme = params.get("rotationScheme", "Off")
+    betaFactor = params.get("betaFactor", 0.8)
 
-    # --- Add Check for essential parameters ---
-    if dX is None or meanLatitude is None:
-         print(f"PYTHON ERROR in calculate_coriolis: dX or meanLatitude is None.")
-         print(f"dX type: {type(dX)}, value: {dX}")
-         print(f"meanLatitude type: {type(meanLatitude)}, value: {meanLatitude}")
-         print(f"Full params received: {params}")
-         raise ValueError(f"dX ({dX}) or meanLatitude ({meanLatitude}) is None inside calculate_coriolis_parameter.")
-    # --- End Check ---
+    rows_south_of_middle = np.arange(nrow) - (nrow - 1) / 2.0
+    latitude = meanLatitude - rows_south_of_middle * dX / METERS_PER_DEGREE
+    latitude = np.clip(latitude, -90.0, 90.0)
+    at_mean_latitude = -2.0 * EARTH_OMEGA * math.sin(math.radians(meanLatitude))
 
-    dxDegrees = dX / 110.e3
-    rotConst = np.zeros(nrow)
-    latitude = np.zeros(nrow)
+    if scheme == "WithLatitude":
+        coriolis = -2.0 * EARTH_OMEGA * np.sin(np.radians(latitude))
+    elif scheme == "PlusMinus":
+        # Exaggerated on purpose: |f| rises northward by betaFactor (0.8 = 80 %) from the middle to
+        # the edge of the map. Earth's own change across a small map is too slight to see. In the
+        # Southern Hemisphere |f| rises southward instead, so f always increases northward.
+        poleward = -1.0 if meanLatitude >= 0 else 1.0
+        coriolis = at_mean_latitude * (1.0 + poleward * betaFactor * rows_south_of_middle / (nrow / 2.0))
+    elif scheme == "Uniform":
+        coriolis = np.full(nrow, at_mean_latitude)
+    else:
+        coriolis = np.zeros(nrow)
+    return coriolis, latitude
 
-    for irow in range(nrow):
-        lat = meanLatitude + (irow - (nrow - 1) / 2.0) * dxDegrees
-        latitude[irow] = lat
-        f = 0.0
-        scheme = params.get("rotationScheme", "Off")
-        betaFactor = params.get("betaFactor", 0.8) # Get betaFactor here
 
-        if scheme == "WithLatitude":
-             f = -7.e-5 * math.sin(math.radians(lat))
-        elif scheme == "PlusMinus":
-             f0 = -3.5e-5
-             f = f0 * (1.0 - betaFactor * (irow - (nrow - 1) / 2.0) / (nrow / 2.0))
-        elif scheme == "Uniform":
-            f = -3.5e-5
-        rotConst[irow] = f
-    return rotConst, latitude
+def max_stable_dt(params):
+    """Longest RK4 time step (s) that stays stable.
+
+    RK4 is stable while (fastest frequency) * dt < 2*sqrt(2). On this C-grid the fastest gravity
+    wave has frequency sqrt(8*G*H)/dX, which gives dt < dX/sqrt(G*H) without rotation or drag.
+    settings.js has the same formula, so the page can show it at once; the tests compare them.
+    """
+    coriolis, _ = calculate_coriolis_parameter(params)
+    wave = 8.0 * params["G"] * params["HBackground"] / params["dX"]**2
+    fastest = math.sqrt(wave + float(np.max(np.abs(coriolis)))**2) + params["dragConst"]
+    return math.sqrt(8.0) / fastest
+
 
 def calculate_wind_forcing(params):
     """Calculates the wind forcing term (acceleration) for U."""
@@ -65,7 +76,7 @@ def apply_boundary_conditions(U, V, H, params):
 
     # North/South Walls (V=0)
     V[0, :] = 0.0
-    V[nrow, :] = 0.0 # row index nrow is the ghost row at the 'south' edge
+    V[nrow, :] = 0.0 # row 0 is the north wall, row nrow the south wall
 
     # East/West Boundaries
     if horizontalWrap:
@@ -105,7 +116,7 @@ def calculate_tendencies(U, V, H, params, coriolis_f, wind_U):
 
     # dH/dY at V locations (Shape: nrow+1, ncol)
     dHdY = np.zeros_like(V)
-    # Difference between H North (row i) and H South (row i-1) -> result for V[i]
+    # H south of the V point (row i) minus H north of it (row i-1); positive y points south
     # Valid for V rows 1 to nrow-1 (interior points)
     dHdY[1:nrow, :] = (H[1:nrow, 0:ncol] - H[0:nrow-1, 0:ncol]) / dY
     # Boundaries (V[0,:], V[nrow,:]) have dHdY = 0 (handled by init)
@@ -239,17 +250,34 @@ def initialize_state(params):
     return U, V, H
 
 
+def add_wave(H, row, col, params, height=1.0):
+    """Adds a smooth bump of water at (row, col), IN PLACE."""
+    nrow, ncol = H.shape[0], H.shape[1] - 1
+    sigma = max(1.5, ncol / 16.0)
+    dcol = np.abs(np.arange(ncol) - col)
+    if params.get("horizontalWrap", True):
+        dcol = np.minimum(dcol, ncol - dcol)
+    drow = np.arange(nrow) - row
+    H[:, :ncol] += height * np.exp(-0.5 * (drow[:, None]**2 + dcol[None, :]**2) / sigma**2)
+    H[:, ncol] = H[:, 0] if params.get("horizontalWrap", True) else H[:, ncol - 1]
+
+
+def flow_at_centers(U, V):
+    """Flow at the cell centres: (eastward, southward), m/s."""
+    return 0.5 * (U[:, :-1] + U[:, 1:]), 0.5 * (V[:-1, :] + V[1:, :])
+
+
 # --- Define Default Parameters Dictionary ---
 # These defaults are read by JS on initialization
 DEFAULT_PARAMS = {
     # Grid & Time
-    "ncol": 20,
-    "dX": 10000.0,         # Base unit: meters
+    "ncol": 40,
+    "dX": 5000.0,          # Base unit: meters
     "dT": 150.0,
     "ntAnim": 5,           # Steps per frame
     # Initial State & Physics
     "initialPerturbation": "Tower",
-    "G": 9.8e-4,
+    "G": 9.8e-4,           # Reduced gravity: internal ocean waves, not surface waves
     "HBackground": 1000.0,
     "dragConst": 5.e-7,
     "horizontalWrap": True,
@@ -261,6 +289,7 @@ DEFAULT_PARAMS = {
     "meanLatitude": 30.0,
     "betaFactor": 0.8,
     # Visualization defaults (used by JS) - optional to include here
+    "autoStep": True,      # Lower dT to 70 % of the stable limit when it is too long
     "useFixedScale": False,
     "fixedZmin": -0.5,
     "fixedZmax": 0.5,
