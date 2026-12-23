@@ -7,7 +7,7 @@ Web-based interactive simulation of the Shallow Water Equations using Pyodide
 ![Simulation Demo Placeholder](images/demo.gif)
 <!-- **Action:** Replace above line with path to an actual GIF/screenshot later -->
 
-**Live Interactive Demo:** [**https://wave.binamrabhusal.com.np/**](https://wave.binamrabhusal.com.np/)
+**Live Interactive Demo:** [**https://waves.binamrabhusal.com.np/**](https://waves.binamrabhusal.com.np/)
 <!-- **Action:** Replace placeholder URL with your actual GitHub Pages link -->
 
 ## Overview
@@ -116,7 +116,7 @@ The model uses a **staggered grid** where variables are located at different poi
 
 Experience the interactive simulation directly here:
 
-**[https://wave.binamrabhusal.com.np/](https://wave.binamrabhusal.com.np/)**
+**[https://waves.binamrabhusal.com.np/](https://waves.binamrabhusal.com.np/)**
 <!-- **Action:** Replace placeholder URL with your actual GitHub Pages link -->
 
 *(Requires a modern web browser supporting WebAssembly. Initial loading may take a few moments while Pyodide initializes.)*
