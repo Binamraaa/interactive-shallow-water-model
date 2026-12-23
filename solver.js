@@ -33,6 +33,16 @@
         });
     }
 
+    // The same 'random' numbers every time, so a shared link shows everyone the same water.
+    function repeatableRandom(seed) {
+        return () => {
+            seed = (seed + 0x6D2B79F5) | 0;
+            let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+
     // Longest stable RK4 step (s): the fastest frequency times dT must stay below 2*sqrt(2).
     function maxStableStep(p) {
         const wave = 8 * p.G * p.HBackground / p.dX ** 2;
@@ -71,13 +81,14 @@
             U.fill(0); V.fill(0); H.fill(0);
             const middle = Math.floor(n / 2);
             const sigma = Math.max(1, n / 8);
+            const random = repeatableRandom(1);
             for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
                 let h = 0;
                 switch (this.params.initialPerturbation) {
                 case 'Tower': h = Math.exp(-0.5 * ((r - middle) ** 2 + (c - middle) ** 2) / sigma ** 2); break;
                 case 'NSGradient': h = 0.5 * (r - (n - 1) / 2) * (2 / n); break;
                 case 'EWGradient': h = 0.5 * (c - (n - 1) / 2) * (2 / n); break;
-                case 'Random': h = 0.1 * (Math.random() - 0.5); break;
+                case 'Random': h = 0.1 * (random() - 0.5); break;
                 }
                 H[r * n + c] = h;
             }

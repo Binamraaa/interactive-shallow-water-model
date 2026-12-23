@@ -1,6 +1,4 @@
 """Physics checks for shallow_water_model.py. Run: python -m unittest discover tests"""
-import contextlib
-import io
 import json
 import shutil
 import subprocess
@@ -12,8 +10,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-with contextlib.redirect_stdout(io.StringIO()):
-    import shallow_water_model as model
+import shallow_water_model as model
 
 
 def settings(**changes):
@@ -21,8 +18,7 @@ def settings(**changes):
 
 
 def run(params, steps, state=None, watch=None):
-    with contextlib.redirect_stdout(io.StringIO()):
-        U, V, H = state or model.initialize_state(params)
+    U, V, H = state or model.initialize_state(params)
     f, _ = model.calculate_coriolis_parameter(params)
     wind = model.calculate_wind_forcing(params)
     for _ in range(steps):
@@ -147,6 +143,19 @@ console.log(JSON.stringify(cases.map(({ params, start, steps }) => {
 class JavaScriptMatchesPython(unittest.TestCase):
     """The page runs solver.js. It must give the same numbers as this Python reference."""
 
+    def test_same_defaults(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node is not installed")
+        script = "const s=require('./settings.js');console.log(JSON.stringify(s.toModel(s.DEFAULTS).params))"
+        out = subprocess.run([node, "-e", script], capture_output=True, text=True, cwd=ROOT, check=True)
+        for name, value in json.loads(out.stdout).items():
+            expected = model.DEFAULT_PARAMS[name]
+            if isinstance(value, float) or (isinstance(value, int) and not isinstance(value, bool)):
+                self.assertAlmostEqual(value / expected, 1, places=9, msg=name)
+            else:
+                self.assertEqual("" if value == "Off" and name == "windScheme" else value, expected, msg=name)
+
     def test_same_numbers(self):
         node = shutil.which("node")
         if not node:
@@ -170,8 +179,7 @@ class JavaScriptMatchesPython(unittest.TestCase):
         out = subprocess.run([node, "-e", JS_RUN], input=json.dumps(sent), capture_output=True, text=True,
                              cwd=ROOT, check=True)
         for (name, (params, start)), page in zip(cases.items(), json.loads(out.stdout)):
-            with contextlib.redirect_stdout(io.StringIO()):
-                state = model.initialize_state(params)
+            state = model.initialize_state(params)
             if start is not None:
                 state[2][:, :-1] = start
             state = run(params, 50, state)

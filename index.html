@@ -9,259 +9,199 @@
                 + location.search + location.hash);
         }
     </script>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Interactive Shallow Water Model</title>
-    <!-- Pyodide -->
-    <script src="https://cdn.jsdelivr.net/pyodide/v0.25.1/full/pyodide.js"></script>
-    <!-- Plotly.js -->
-    <script src='https://cdn.plot.ly/plotly-latest.min.js'></script>
-    <!-- Our CSS -->
+    <meta name="description" content="Make waves in a spinning ocean. Five short lessons on tsunamis, ocean currents and Earth's spin, for students and teachers.">
     <link rel="stylesheet" href="style.css">
-</head>
-<body>
-    <header>
-        <h1>Interactive Shallow Water Model</h1>
-        <p>Explore geophysical fluid dynamics concepts like rotation, waves, and geostrophic adjustment.</p>
-        <!-- === ADDED HELP BUTTON === -->
-        <button id="helpButton" class="header-button" title="Show Guide & Info">?</button>
-    </header>
-
-    <!-- Main container for Grid layout -->
-    <main class="main-container">
-
-        <!-- Panel for Simulation Controls -->
-        <div id="controls-panel" class="panel">
-            <h2>Simulation Controls</h2>
-            <form>
-                <fieldset>
-                    <legend>Kind of Wave</legend>
-                    <div class="control-group">
-                        <label for="waveMode">Mode:</label>
-                        <select id="waveMode" aria-describedby="mode-desc">
-                             <option value="internal" selected>Internal ocean waves</option>
-                             <option value="surface">Surface waves / tsunami</option>
-                             <option value="custom">Custom gravity</option>
-                        </select>
-                        <small id="mode-desc" class="description">Internal waves travel slowly between layers inside the ocean. Surface waves move the whole depth of water and are very fast. Changing the mode also sets the depth, grid and time step.</small>
-                    </div>
-                    <p id="waveInfo" class="readout" aria-live="polite"></p>
-                </fieldset>
-
-                <fieldset>
-                    <legend>Grid & Time</legend>
-                    <div class="control-group">
-                        <label for="autoStep">Automatic Safe Step:</label>
-                        <input type="checkbox" id="autoStep" checked aria-describedby="autoStep-desc">
-                        <small id="autoStep-desc" class="description">Shortens the time step when it is too long for the model to stay stable.</small>
-                    </div>
-                    <p id="stepInfo" class="readout" aria-live="polite"></p>
-                    <div class="control-group">
-                        <label for="ncol">Grid Size (N x N):</label>
-                        <input type="number" id="ncol" value="40" min="8" max="128" step="1" aria-describedby="ncol-desc">
-                        <small id="ncol-desc" class="description">Number of cells along each side. More cells show more detail but run slower.</small>
-                    </div>
-                    <div class="control-group">
-                        <label for="dX">Grid Spacing (dX - km):</label>
-                        <input type="number" id="dX" value="5" min="1" max="100" step="any" aria-describedby="dX-desc">
-                        <small id="dX-desc" class="description">Width of each cell. Smaller cells need a smaller time step.</small>
-                    </div>
-                    <div class="control-group">
-                        <label for="dT">Time Step (dT - secs):</label>
-                        <input type="number" id="dT" value="150" min="1" max="10000" step="any" aria-describedby="dT-desc">
-                        <small id="dT-desc" class="description">How far each step moves the model forward in time.</small>
-                    </div>
-                     <div class="control-group">
-                        <label for="ntAnim">Steps per Frame:</label>
-                        <input type="number" id="ntAnim" value="5" min="1" max="50" step="1" aria-describedby="ntanim-desc">
-                        <small id="ntanim-desc" class="description">Number of simulation steps calculated between screen updates. Higher values speed up *model* time but make animation choppier.</small>
-                    </div>
-                </fieldset>
-
-                <fieldset>
-                    <legend>Initial State & Physics</legend>
-                    <div class="control-group">
-                        <label for="initialPerturbation">Initial Condition:</label>
-                        <select id="initialPerturbation" aria-describedby="init-desc">
-                            <option value="Tower" selected>Tower</option>
-                            <option value="NSGradient">NS Gradient (higher in the south)</option>
-                            <option value="EWGradient">EW Gradient (higher in the east)</option>
-                            <option value="Random">Random</option>
-                        </select>
-                         <small id="init-desc" class="description">Starting shape of the height difference from level.</small>
-                    </div>
-                    <div class="control-group">
-                        <label for="G">Gravity (m/s²):</label>
-                        <input type="number" id="G" value="0.00098" min="1e-05" max="20" step="any" aria-describedby="G-desc">
-                        <small id="G-desc" class="description">Earth's gravity is 9.8. Inside the ocean, where one layer is only slightly denser than the next, the pull that matters is thousands of times weaker ("reduced gravity").</small>
-                    </div>
-                    <div class="control-group">
-                        <label for="HBackground">Mean Depth (H - m):</label>
-                        <input type="number" id="HBackground" value="1000" min="10" max="10000" step="1" aria-describedby="hbg-desc">
-                        <small id="hbg-desc" class="description">Background depth of the fluid layer. Affects gravity wave speed (sqrt(gH)).</small>
-                    </div>
-                    <div class="control-group">
-                        <label for="dragConst">Drag Coeff (x10⁻⁷ /s):</label> <!-- Scaled Unit -->
-                        <input type="number" id="dragConst" value="5" min="0" max="100" step="0.5" aria-describedby="drag-desc"> <!-- Value x10^7 -->
-                        <small id="drag-desc" class="description">Linear bottom drag coefficient (scaled by 10⁷). Dampens motion over time. Higher values = stronger damping.</small>
-                    </div>
-                     <div class="control-group">
-                        <label for="horizontalWrap">Periodic E-W:</label>
-                        <input type="checkbox" id="horizontalWrap" checked aria-describedby="wrap-desc">
-                        <small id="wrap-desc" class="description">Checked: flow wraps East/West (channel). Unchecked: solid walls (basin).</small>
-                    </div>
-                </fieldset>
-
-                 <fieldset>
-                    <legend>Wind Forcing</legend>
-                     <div class="control-group">
-                        <label for="windScheme">Wind Forcing:</label>
-                        <select id="windScheme" aria-describedby="wind-desc">
-                             <option value="" selected>Off</option>
-                             <option value="Uniform">Uniform Eastward</option>
-                             <option value="Curled">Curled (Gyre-inducing)</option>
-                        </select>
-                        <small id="wind-desc" class="description">Applies a zonal wind stress (acceleration). 'Curled' can drive ocean-like gyres.</small>
-                    </div>
-                </fieldset>
-
-                <!-- Execution Controls -->
-                <div class="execution-controls">
-                    <button type="button" id="runButton" disabled>Run Simulation</button>
-                    <button type="button" id="stopButton" disabled>Stop</button>
-                    <div class="status-display">
-                        <p id="status" role="status">Status: Initializing...</p>
-                        <p id="simTime">Simulation Time: 0 minutes</p>
-                    </div>
-                </div>
-            </form>
-        </div> <!-- End controls-panel -->
-
-        <!-- Panel for Visualization -->
-        <div id="visualization-panel" class="panel">
-            <h2>Visualization</h2>
-            <p class="map-hint">While it runs, click the map to drop a wave.</p>
-            <div id="plotlyChart" aria-label="Shallow water height anomaly plot"></div>
-            <div class="control-group">
-                <label for="showArrows">Show Flow Arrows:</label>
-                <input type="checkbox" id="showArrows" aria-describedby="arrows-desc">
-                <small id="arrows-desc" class="description">Arrows point the way the water moves. The longest arrow is the fastest flow at that moment.</small>
-            </div>
-            <fieldset class="viz-controls">
-                 <legend>Color Scale</legend>
-                 <div class="control-group">
-                     <label for="fixedScaleCheckbox">Use Fixed Scale:</label>
-                     <input type="checkbox" id="fixedScaleCheckbox" aria-describedby="fixedScale-desc">
-                     <small id="fixedScale-desc" class="description">Check to use fixed Min/Max below. Unchecked uses dynamic range per frame.</small>
-                 </div>
-                 <div class="control-group">
-                    <label for="zminInput">Fixed Min (H):</label>
-                    <input type="number" id="zminInput" value="-0.5" step="0.1" disabled>
-                 </div>
-                  <div class="control-group">
-                    <label for="zmaxInput">Fixed Max (H):</label>
-                    <input type="number" id="zmaxInput" value="0.5" step="0.1" disabled>
-                 </div>
-            </fieldset>
-        </div> <!-- End visualization-panel -->
-
-        <!-- Panel for Rotation Controls -->
-        <div id="rotation-controls-panel" class="panel">
-             <h2>Rotation</h2>
-              <form>
-                 <fieldset>
-                    <div class="control-group">
-                        <label for="rotationScheme">Rotation Scheme:</label>
-                        <select id="rotationScheme" aria-describedby="rot-desc">
-                             <option value="PlusMinus" selected>PlusMinus (exaggerated change with latitude)</option>
-                             <option value="WithLatitude">With Latitude (Earth's real change)</option>
-                             <option value="Uniform">Uniform (no change)</option>
-                             <option value="Off">Off (No Rotation)</option>
-                        </select>
-                        <small id="rot-desc" class="description">How the Coriolis effect (f) changes from south to north. PlusMinus exaggerates the change so that Rossby waves show up. Earth's real change across a map this small is too slight to see.</small>
-                    </div>
-                    <div class="control-group">
-                        <label for="meanLatitude">Mean Latitude (°N):</label>
-                        <input type="number" id="meanLatitude" value="30" min="-90" max="90" step="any" aria-describedby="meanLatitude-desc">
-                        <small id="meanLatitude-desc" class="description">Latitude of the middle of the map. Rotation is zero at the equator and strongest at the poles. Negative values are south of the equator.</small>
-                    </div>
-                    <div class="control-group">
-                        <label for="betaFactor">Beta Factor:</label>
-                        <input type="number" id="betaFactor" value="0.8" min="0" max="5" step="0.1" aria-describedby="betaFactor-desc">
-                        <small id="betaFactor-desc" class="description">PlusMinus only. How much rotation changes from the middle of the map to its edge: 0.8 means 80 %. 0 gives uniform rotation.</small>
-                    </div>
-                 </fieldset>
-             </form>
-        </div> <!-- End rotation-controls-panel -->
-
-    </main> <!-- End main-container -->
-
-    <!-- === ADDED MODAL POPUP === -->
-    <div id="helpModalOverlay" class="modal-overlay hidden"></div>
-    <div id="helpModal" class="modal hidden">
-        <button id="closeHelpModal" class="modal-close-button" title="Close">×</button>
-        <h2>Guide & Information</h2>
-
-        <section>
-            <h3>Overview</h3>
-            <p>This tool simulates the linear Shallow Water Equations, modeling a thin fluid layer with a flat bottom on a rotating plane. North is at the top of the map. Being linear, it suits waves much smaller than the water is deep and leaves out breaking waves. It helps visualize core concepts in oceanography and atmospheric science.</p>
-            <p>Adjust parameters in the 'Simulation Controls' panels and click 'Run Simulation'. Observe the 'Height Anomaly' plot, where colors represent deviations from the average water level.</p>
-        </section>
-
-        <section>
-             <h3>Parameters Explained</h3>
-             <dl> <!-- Use Definition List -->
-                 <dt>Grid Size (N x N)</dt>
-                 <dd>Resolution of the simulation grid. More cells = more detail, slower computation.</dd>
-                 <dt>Grid Spacing (dX - km)</dt>
-                 <dd>Physical size of each grid cell. Influences wave speeds and stability limits.</dd>
-                 <dt>Time Step (dT - secs)</dt>
-                 <dd>Simulation time step length. The model blows up if it is longer than about dX / √(gH). The automatic safe step keeps it at 70 % of that limit or less.</dd>
-                 <dt>Steps per Frame</dt>
-                 <dd>How many simulation steps run between plot updates. Controls animation speed vs. smoothness.</dd>
-                 <dt>Initial Condition</dt>
-                 <dd>Starting shape of the water height anomaly ('Tower', 'NS/EW Gradient', 'Random').</dd>
-                 <dt>Gravity (G)</dt>
-                 <dd>Sets the wave speed, √(gH). Use 9.8 for surface waves and tsunamis. The small default is the reduced gravity felt by waves between layers inside the ocean.</dd>
-                 <dt>Mean Depth (H)</dt>
-                 <dd>Background fluid depth. Also affects gravity wave speed.</dd>
-                 <dt>Drag Coeff</dt>
-                 <dd>Frictional damping at the bottom. Slows down motion. Scaled by 10⁷ in UI.</dd>
-                 <dt>Periodic E-W</dt>
-                 <dd>Whether the East/West boundaries connect (like a channel on a sphere) or are solid walls (like a basin).</dd>
-                 <dt>Wind Forcing</dt>
-                 <dd>Applies external force. 'Uniform' pushes everything; 'Curled' input vorticity, driving gyres.</dd>
-                 <dt>Rotation Scheme</dt>
-                 <dd>'Off': No rotation. 'Uniform': Constant Coriolis parameter 'f'. 'PlusMinus': 'f' grows toward the pole far faster than on Earth, so Rossby waves are visible. 'With Latitude': 'f' changes as it really does on Earth, which is too little to show Rossby waves on a map this small.</dd>
-                 <dt>Mean Latitude</dt>
-                 <dd>Latitude of the middle of the map, used by every scheme. f = 2Ω sin(latitude), with Earth's real rotation rate Ω. At 0° Uniform and PlusMinus have no rotation.</dd>
-                 <dt>Beta Factor</dt>
-                 <dd>Controls how strongly 'f' varies with latitude in the 'PlusMinus' scheme.</dd>
-                 <dt>Use Fixed Scale</dt>
-                 <dd>Toggles between dynamic color scaling (adjusts each frame) and fixed color scaling using the Min/Max values below.</dd>
-             </dl>
-        </section>
-
-        <section>
-            <h3>Example Simulations & Real-World Links</h3>
-            <h4>1. Geostrophic Adjustment (e.g., Tower, PlusMinus Rotation)</h4>
-            <p>Watch the initial 'Tower' collapse. Flow initially moves outward due to pressure but is deflected by Coriolis, eventually settling into a (near) circular flow *around* the remaining pressure anomaly. This balance between pressure gradient and Coriolis is fundamental to large-scale ocean currents (like the Gulf Stream flowing around the Sargasso Sea high) and atmospheric jet streams.</p>
-            <h4>2. Gravity & Poincaré Waves (e.g., Tower, any Rotation)</h4>
-            <p>Observe ripples propagating away from the initial disturbance. Their speed depends on `sqrt(gH)`. Rotation modifies them into Poincaré waves. These are analogous to waves generated by disturbances like storms or earthquakes (for tsunamis, choose the 'Surface waves / tsunami' mode).</p>
-            <h4>3. Kelvin Waves (e.g., Tower, No E-W Wrap)</h4>
-            <p>With 'Periodic E-W' unchecked (basin mode), look closely along the N/S walls (and sometimes E/W). You might see wave signals trapped against the boundary, propagating with the boundary on their right (in the Northern Hemisphere convention used here). These are crucial for signals traveling along coastlines or the equator in the real ocean/atmosphere (like El Niño signals).</p>
-            <h4>4. Rossby Waves (Tower, PlusMinus Rotation)</h4>
-             <p>Keep the 'Tower' and 'PlusMinus' defaults and let it run for 10 simulated days or more. After the first fast waves spread out, the bump that is left drifts slowly *westward*. PlusMinus exaggerates the change of rotation with latitude to make this visible; with 'With Latitude' the drift is too slow to see on this map. These depend on the 'beta-effect' and are responsible for meandering jet streams and large-scale planetary wave patterns that influence weather systems for weeks.</p>
-             <h4>5. Wind-Driven Gyres (e.g., Curled Wind, Basin, Low Drag)</h4>
-             <p>Use 'Curled' wind in a basin ('Periodic E-W' unchecked), perhaps with lower 'Drag Coeff'. Over a longer simulation, you should see large-scale circular currents (gyres) spin up, similar to major ocean gyres driven by large-scale wind patterns (like the trade winds and westerlies).</p>
-        </section>
-        <button id="closeHelpModalBottom" class="modal-close-button bottom" title="Close">Close Guide</button>
-    </div>
-    <!-- === END MODAL POPUP === -->
-
-
-    <!-- Defer script loading -->
     <script src="solver.js" defer></script>
     <script src="settings.js" defer></script>
+    <script src="lessons.js" defer></script>
+    <script src="view.js" defer></script>
     <script src="main.js" defer></script>
+    <!-- Only the two small graphs need Plotly. It loads last, and the page works without it. -->
+    <script id="plotly" src="https://cdn.jsdelivr.net/npm/plotly.js-basic-dist-min@4.4.0/plotly-basic.min.js" integrity="sha384-NsjWoGUjeD8u7vUi64XRbTEcZOsKkhPVZaveQXAejKz6/ZdTWSq982f+A0icC3kr" crossorigin="anonymous" async></script>
+</head>
+<body>
+    <a class="skip" href="#water">Skip to the water</a>
+    <header>
+        <h1>Shallow Water Model</h1>
+        <nav aria-label="Pages">
+            <a href="#explore" data-page="explore">Explore</a>
+            <a href="#lesson" data-page="lesson">Lessons</a>
+            <a href="#teacher" data-page="teacher">For teachers</a>
+        </nav>
+        <div class="share">
+            <button type="button" id="copy-link">Copy link to these settings</button>
+            <input id="link-text" aria-label="Link to these settings" readonly hidden>
+        </div>
+    </header>
+    <noscript><p class="message">This page needs JavaScript.</p></noscript>
+    <p id="message" class="message" role="alert" hidden></p>
+
+    <main id="model" data-page="explore">
+        <section class="water" id="water" aria-label="The water" tabindex="-1">
+            <div class="bar">
+                <button type="button" class="primary" id="play">Play</button>
+                <button type="button" id="step">One step</button>
+                <button type="button" id="reset">Reset</button>
+                <label class="speed"><span>Speed</span> <input type="range" id="speed" min="-3" max="3" step="0.25" value="0"></label>
+            </div>
+            <div class="frame">
+                <div class="axis-y" id="axis-y" aria-hidden="true"></div>
+                <div class="map">
+                    <canvas id="map" tabindex="0" role="application" aria-label="Map of the water, north at the top" aria-describedby="map-help"></canvas>
+                    <span class="north" aria-hidden="true">North</span>
+                    <span class="south" aria-hidden="true">South</span>
+                </div>
+                <div class="axis-x" id="axis-x" aria-hidden="true"></div>
+            </div>
+            <div class="scale"><span id="scale-low"></span><i aria-hidden="true"></i><span id="scale-high"></span></div>
+            <div class="info"><strong id="time"></strong><span id="reading"></span></div>
+            <div class="options">
+                <label>Flow <select id="flow"><option value="arrows">Arrows</option><option value="dots">Moving dots</option><option value="off">Hidden</option></select></label>
+                <span id="arrow-key"><svg aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.3"/></svg> <span id="arrow-key-text"></span></span>
+                <label id="touch-choice">Clicking <select id="touch"><option value="wave">makes a wave</option><option value="dot">moves the white dot</option></select></label>
+            </div>
+            <p class="help" id="map-help"></p>
+            <p class="visually-hidden" id="spoken" role="status"></p>
+        </section>
+
+        <section class="side" id="controls" aria-label="Controls">
+            <div class="side-top">
+                <h2>Change the water</h2>
+                <div class="switch" role="group" aria-label="How many controls to show">
+                    <button type="button" id="simple" aria-pressed="true">Simple</button><button type="button" id="advanced" aria-pressed="false">Advanced</button>
+                </div>
+            </div>
+            <div class="controls">
+                    <div class="control">
+                        <div class="label"><label for="kind">Kind of wave</label></div>
+                        <select id="kind" aria-describedby="kind-help"><option value="internal">Slow waves inside the ocean</option><option value="surface">Fast surface waves (tsunami)</option><option value="custom" hidden>Your own gravity</option></select>
+                        <p class="help" id="kind-help">Waves between layers inside the ocean creep along at walking pace. A tsunami moves the whole depth of water at the speed of a jet. Changing this also sets the depth and the size of the sea.</p>
+                        <details><summary>Show the maths</summary><p>speed = √(g × depth). Between two ocean layers g is a thousand or more times weaker, because one layer is only slightly heavier than the other. This is called reduced gravity.</p></details>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="initialPerturbation">Starting water</label></div>
+                        <select id="initialPerturbation" data-setting="initialPerturbation" aria-describedby="initialPerturbation-help"><option value="Tower">A hill in the middle</option><option value="EWGradient">Higher in the east</option><option value="NSGradient">Higher in the south</option><option value="Random">Small random bumps</option><option value="Flat">Level</option></select>
+                        <p class="help" id="initialPerturbation-help">The shape of the water before you press Play.</p>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="meanLatitude">Place on Earth</label> <output id="meanLatitude-value" for="meanLatitude"></output></div>
+                        <input type="range" id="meanLatitude" data-setting="meanLatitude" min="-90" max="90" step="1" aria-describedby="meanLatitude-help">
+                        <p class="help" id="meanLatitude-help">Earth's spin bends moving water: to the right in the north, to the left in the south, and not at all at the equator.</p>
+                        <details><summary>Show the maths</summary><p>f = 2Ω sin(latitude), where Ω is how fast Earth turns: 7.29 × 10⁻⁵ radians per second.</p></details>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="HBackground">Water depth</label> <output id="HBackground-value" for="HBackground"></output></div>
+                        <input type="range" id="HBackground" data-setting="HBackground" min="100" max="6000" step="100" aria-describedby="HBackground-help">
+                        <p class="help" id="HBackground-help">Waves travel faster in deeper water.</p>
+                        <details><summary>Show the maths</summary><p>speed = √(g × depth). <span id="speed-now"></span></p></details>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="windScheme">Wind</label></div>
+                        <select id="windScheme" data-setting="windScheme" aria-describedby="windScheme-help"><option value="Off">No wind</option><option value="Uniform">Steady wind to the east</option><option value="Curled">East in the north, west in the south</option></select>
+                        <p class="help" id="windScheme-help">Wind pushes the water along and slowly builds currents. <span id="wind-note"></span></p>
+                        <details><summary>Show the maths</summary><p>wind push = 10⁻⁸ m/s² at its strongest. In the second pattern it follows one full sine wave from north to south.</p></details>
+                    </div>
+            </div>
+            <div class="controls" id="advanced-controls" hidden>
+                    <div class="control">
+                        <div class="label"><label for="rotationScheme">Pattern of the spin</label></div>
+                        <select id="rotationScheme" data-setting="rotationScheme" aria-describedby="rotationScheme-help"><option value="PlusMinus">Exaggerated change with latitude</option><option value="WithLatitude">Earth's real change with latitude</option><option value="Uniform">Same everywhere</option><option value="Off">No spin</option></select>
+                        <p class="help" id="rotationScheme-help">How the bending changes from south to north. The exaggerated pattern makes slow Rossby waves visible. Earth's real change is too small to see on a map this size.</p>
+                        <details><summary>Show the maths</summary><p>β = change of f per metre northward</p></details>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="betaFactor">Exaggeration</label> <output id="betaFactor-value" for="betaFactor"></output></div>
+                        <input type="range" id="betaFactor" data-setting="betaFactor" min="0" max="2" step="0.05" aria-describedby="betaFactor-help">
+                        <p class="help" id="betaFactor-help">For the exaggerated pattern: how much the spin changes from the middle of the map to its edge.</p>
+                        <details><summary>Show the maths</summary><p>f = f<sub>middle</sub> × (1 + exaggeration × distance north ÷ half the map)</p></details>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="dragConst">Friction</label> <output id="dragConst-value" for="dragConst"></output></div>
+                        <input type="range" id="dragConst" data-setting="dragConst" min="0" max="100" step="1" aria-describedby="dragConst-help">
+                        <p class="help" id="dragConst-help">Slows the water down. <span id="friction-note"></span></p>
+                        <details><summary>Show the maths</summary><p>slowing = friction × flow, on every step</p></details>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="horizontalWrap">East and west edges</label></div>
+                        <select id="horizontalWrap" data-setting="horizontalWrap" aria-describedby="horizontalWrap-help"><option value="joined">Joined: waves leave one side and enter the other</option><option value="walls">Solid coasts</option></select>
+                        <p class="help" id="horizontalWrap-help">The north and south edges are always solid coasts.</p>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="scale">Colour scale</label></div>
+                        <select id="scale" data-setting="scale" aria-describedby="scale-help"><option value="auto">Chosen to suit the settings</option><option value="0.05">−0.05 to +0.05 m</option><option value="0.1">−0.1 to +0.1 m</option><option value="0.5">−0.5 to +0.5 m</option><option value="1">−1 to +1 m</option><option value="2">−2 to +2 m</option><option value="5">−5 to +5 m</option><option value="10">−10 to +10 m</option><option value="20">−20 to +20 m</option></select>
+                        <p class="help" id="scale-help">The scale never changes by itself while the water moves.</p>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="G">Gravity (m/s²)</label></div>
+                        <input type="number" id="G" data-setting="G" min="0.0001" max="20" step="any" aria-describedby="G-help G-error">
+                        <p class="error" id="G-error" role="alert"></p>
+                        <p class="help" id="G-help">9.8 for surface waves, about 0.001 for waves inside the ocean. Starts the water again.</p>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="ncol">Cells per side</label></div>
+                        <input type="number" id="ncol" data-setting="ncol" min="8" max="128" step="1" aria-describedby="ncol-help ncol-error">
+                        <p class="error" id="ncol-error" role="alert"></p>
+                        <p class="help" id="ncol-help">More cells show finer detail but need a faster computer. Starts the water again.</p>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="dX">Cell width (km)</label></div>
+                        <input type="number" id="dX" data-setting="dX" min="1" max="100" step="any" aria-describedby="dX-help dX-error">
+                        <p class="error" id="dX-error" role="alert"></p>
+                        <p class="help" id="dX-help">Cells per side × cell width = size of the sea. Starts the water again.</p>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="dT">Time step (seconds)</label></div>
+                        <input type="number" id="dT" data-setting="dT" min="1" max="10000" step="any" aria-describedby="dT-help dT-error">
+                        <p class="error" id="dT-error" role="alert"></p>
+                        <p class="help" id="dT-help">How far the model moves ahead each time it works out the water. <span id="step-note"></span></p>
+                        <details><summary>Show the maths</summary><p>longest stable step ≈ cell width ÷ √(g × depth)</p></details>
+                    </div>
+                    <div class="control">
+                        <div class="label"><label for="autoStep">Safe time step</label></div>
+                        <select id="autoStep" data-setting="autoStep" aria-describedby="autoStep-help"><option value="on">Automatic</option><option value="off">Off: use my time step</option></select>
+                        <p class="help" id="autoStep-help">Automatic shortens the step if it is too long, so the model cannot blow up.</p>
+                    </div>
+            </div>
+        </section>
+
+        <section class="side" id="lesson" aria-label="Lesson">
+            <div class="side-top">
+                <label>Lesson <select id="lesson-choice"></select></label>
+            </div>
+            <h2 id="lesson-title" tabindex="-1"></h2>
+            <ol id="lesson-steps"></ol>
+            <div class="lesson-nav">
+                <button type="button" id="step-back">Back</button>
+                <button type="button" class="primary" id="step-next">Next</button>
+            </div>
+        </section>
+
+        <section class="graphs" id="graphs" aria-label="Graphs">
+            <div><h3>Slice through the water, west to east</h3><div class="graph" id="slice-graph"></div><p class="help">Height along the dashed line on the map.</p></div>
+            <div><h3>Height over time at the white dot</h3><div class="graph" id="time-graph"></div><p class="help" id="time-help"></p></div>
+        </section>
+    </main>
+
+    <main id="teacher" class="teacher" hidden>
+        <h2>For teachers</h2>
+        <p>Five lessons of about 10 minutes each. In each one, students predict what will happen, run the model, see what to look for, and then read why. A second run changes one thing, so they can test the explanation.</p>
+        <p>Lessons 1 and 2 stand alone. Lesson 5 builds on lesson 4. The flow arrows stay hidden until a student has made a prediction.</p>
+        <p>To share your own experiment, set it up in Explore and choose “Copy link to these settings”. Everyone who opens the link starts with the same water.</p>
+        <div id="teacher-lessons"></div>
+        <h3>What is exaggerated</h3>
+        <p>Lessons 4 and 5 change the spin with latitude far more than Earth does. The sea is small and the waves inside it are slow. This lets a month of ocean pass in under a minute.</p>
+    </main>
+
+    <footer>
+        <p><strong>What this model leaves out:</strong> it is linear, so waves pass through each other unchanged. The sea floor is flat, and waves never break. It suits waves much smaller than the water is deep.</p>
+        <details><summary>Show the maths</summary>
+            <p>u is the flow east, v the flow north, h the height above level, H the depth, g gravity, f the spin, r friction and W the wind.</p>
+            <p class="maths">∂u/∂t = +f v − g ∂h/∂x − r u + W<br>∂v/∂t = −f u − g ∂h/∂y − r v<br>∂h/∂t = −H (∂u/∂x + ∂v/∂y)</p>
+            <p>These are the linear shallow water equations, solved on an Arakawa C-grid with 4th-order Runge–Kutta steps.</p>
+        </details>
+        <p><a href="https://github.com/Binamraaa/interactive-shallow-water-model">Code and details on GitHub</a></p>
+    </footer>
 </body>
 </html>

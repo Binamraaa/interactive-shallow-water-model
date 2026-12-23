@@ -1,10 +1,7 @@
-# shallow_water_model.py (Adapted for Pyodide, v2)
-# Core simulation logic - NO plotting or command-line interface here.
+# The reference version of the shallow water model. The page runs the same model in
+# solver.js; tests/test_model.py checks that both give the same numbers.
 import numpy as np
 import math
-import time # Keep time for potential profiling inside python
-
-print("Python: shallow_water_model.py parsing started...")
 
 # -------------------------------------
 # Physics and Numerics Functions
@@ -226,7 +223,6 @@ def initialize_state(params):
     H = np.zeros((nrow, ncol + 1)) # Includes ghost cell H[:, ncol]
 
     perturbation = params.get("initialPerturbation", "Tower")
-    print(f"Python: Initializing state with {perturbation} for grid {nrow}x{ncol}")
 
     if perturbation == "Tower":
         mid_row, mid_col = int(nrow / 2), int(ncol / 2)
@@ -246,7 +242,6 @@ def initialize_state(params):
 
     # Apply initial boundary conditions
     apply_boundary_conditions(U, V, H, params)
-    print(f"Python: Initial H range: {H[:, :-1].min():.3f} to {H[:, :-1].max():.3f}")
     return U, V, H
 
 
@@ -268,13 +263,12 @@ def flow_at_centers(U, V):
 
 
 # --- Define Default Parameters Dictionary ---
-# These defaults are read by JS on initialization
+# The same as the page's defaults in settings.js (the tests check)
 DEFAULT_PARAMS = {
     # Grid & Time
     "ncol": 40,
     "dX": 5000.0,          # Base unit: meters
     "dT": 150.0,
-    "ntAnim": 5,           # Steps per frame
     # Initial State & Physics
     "initialPerturbation": "Tower",
     "G": 9.8e-4,           # Reduced gravity: internal ocean waves, not surface waves
@@ -288,13 +282,4 @@ DEFAULT_PARAMS = {
     "rotationScheme": "PlusMinus",
     "meanLatitude": 30.0,
     "betaFactor": 0.8,
-    # Visualization defaults (used by JS) - optional to include here
-    "autoStep": True,      # Lower dT to 70 % of the stable limit when it is too long
-    "useFixedScale": False,
-    "fixedZmin": -0.5,
-    "fixedZmax": 0.5,
 }
-
-
-# --- Final confirmation print ---
-print("Python: shallow_water_model.py parsed successfully.")
