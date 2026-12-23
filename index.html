@@ -2,6 +2,13 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <script>
+        // The old GitHub address forwards to the new one, keeping the page and query. Runs only on github.io, so it cannot loop.
+        if (location.hostname === "binamraaa.github.io") {
+            location.replace("https://wave.binamrabhusal.com.np" + location.pathname.replace(/^\/interactive-shallow-water-model/i, "")
+                + location.search + location.hash);
+        }
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Interactive Shallow Water Model</title>
     <!-- Pyodide -->
