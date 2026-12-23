@@ -121,12 +121,67 @@ class WavesAndStability(unittest.TestCase):
         cases = [settings(), settings(G=9.8, HBackground=4000.0, dX=2e4, ncol=64), settings(dragConst=1e-5),
                  settings(rotationScheme="WithLatitude", meanLatitude=85.0, dX=1e5), settings(rotationScheme="Off"),
                  settings(rotationScheme="Uniform", meanLatitude=-90.0, dX=1e5, G=1e-5, HBackground=10.0)]
-        script = ("const s=require('./settings.js');const c=JSON.parse(require('fs').readFileSync(0,'utf8'));"
+        script = ("const s=require('./solver.js');const c=JSON.parse(require('fs').readFileSync(0,'utf8'));"
                   "console.log(JSON.stringify(c.map(s.maxStableStep)))")
         out = subprocess.run([node, "-e", script], input=json.dumps(cases), capture_output=True, text=True,
                              cwd=ROOT, check=True)
         for page, case in zip(json.loads(out.stdout), cases):
             self.assertAlmostEqual(page / model.max_stable_dt(case), 1, places=9)
+
+
+JS_RUN = """
+const { Model } = require('./solver.js');
+const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+console.log(JSON.stringify(cases.map(({ params, start, steps }) => {
+    const model = new Model(params);
+    if (start) model.state.H.set(start);
+    for (let i = 0; i < steps; i++) {
+        if (i === 50) model.addWave(5, 2);
+        model.step();
+    }
+    return Object.fromEntries(Object.entries(model.state).map(([name, grid]) => [name, Array.from(grid)]));
+})));
+"""
+
+
+class JavaScriptMatchesPython(unittest.TestCase):
+    """The page runs solver.js. It must give the same numbers as this Python reference."""
+
+    def test_same_numbers(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node is not installed")
+        noise = np.random.default_rng(0).normal(size=(24, 24))
+        small = dict(ncol=24, dT=1500.0)
+        cases = {
+            "page defaults": (settings(), None),
+            "tsunami": (settings(ncol=64, dX=2e4, dT=70.0, G=9.8, HBackground=4000.0), None),
+            "walls, curled wind": (settings(**small, horizontalWrap=False, windScheme="Curled"), None),
+            "uniform wind, no drag": (settings(**small, windScheme="Uniform", dragConst=0.0), None),
+            "south, with latitude": (settings(**small, rotationScheme="WithLatitude", meanLatitude=-50.0), None),
+            "south, plusminus": (settings(**small, meanLatitude=-30.0, initialPerturbation="NSGradient"), None),
+            "uniform rotation": (settings(**small, rotationScheme="Uniform", initialPerturbation="EWGradient"), None),
+            "no rotation": (settings(**small, rotationScheme="Off"), None),
+            "noise, walls": (settings(**small, horizontalWrap=False), noise),
+        }
+        steps = 300
+        sent = [{"params": p, "steps": steps, "start": None if h is None else h.ravel().tolist()}
+                for p, h in cases.values()]
+        out = subprocess.run([node, "-e", JS_RUN], input=json.dumps(sent), capture_output=True, text=True,
+                             cwd=ROOT, check=True)
+        for (name, (params, start)), page in zip(cases.items(), json.loads(out.stdout)):
+            with contextlib.redirect_stdout(io.StringIO()):
+                state = model.initialize_state(params)
+            if start is not None:
+                state[2][:, :-1] = start
+            state = run(params, 50, state)
+            model.add_wave(state[2], 5, 2, params)
+            U, V, H = run(params, steps - 50, state)
+            for grid, expected in (("U", U), ("V", V), ("H", H[:, :-1])):
+                with self.subTest(case=name, grid=grid):
+                    self.assertGreater(np.abs(expected).max(), 0)
+                    error = np.abs(np.reshape(page[grid], expected.shape) - expected).max()
+                    self.assertLess(error / np.abs(expected).max(), 1e-10)
 
 
 class AddedWaves(unittest.TestCase):

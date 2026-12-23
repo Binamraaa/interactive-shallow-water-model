@@ -49,7 +49,7 @@ def max_stable_dt(params):
 
     RK4 is stable while (fastest frequency) * dt < 2*sqrt(2). On this C-grid the fastest gravity
     wave has frequency sqrt(8*G*H)/dX, which gives dt < dX/sqrt(G*H) without rotation or drag.
-    settings.js has the same formula, so the page can show it at once; the tests compare them.
+    solver.js has the same formula, so the page can show it at once; the tests compare them.
     """
     coriolis, _ = calculate_coriolis_parameter(params)
     wave = 8.0 * params["G"] * params["HBackground"] / params["dX"]**2

@@ -1,6 +1,6 @@
 // Reading and checking the settings. No page code here, so the tests can run it in Node.
 (function (root) {
-    const EARTH_OMEGA = 7.2921e-5; // rad/s, as in shallow_water_model.py
+    const { maxStableStep } = typeof require === 'function' ? require('./solver.js') : root.Solver;
     const SAFE_FRACTION = 0.7;     // of the stability limit
 
     // Numbers the page can set. `scale` turns the value on the page into the model's unit.
@@ -36,27 +36,6 @@
     }
 
     const waveSpeed = (p) => Math.sqrt(p.G * p.HBackground);
-
-    function largestCoriolis(p) {
-        const f = (latitude) => 2 * EARTH_OMEGA * Math.abs(Math.sin(latitude * Math.PI / 180));
-        const edgeRows = (p.ncol - 1) / 2;
-        if (p.rotationScheme === 'Uniform') return f(p.meanLatitude);
-        if (p.rotationScheme === 'PlusMinus') return f(p.meanLatitude) * (1 + p.betaFactor * edgeRows / (p.ncol / 2));
-        if (p.rotationScheme === 'WithLatitude') {
-            let largest = 0;
-            for (let row = -edgeRows; row <= edgeRows; row++) {
-                largest = Math.max(largest, f(Math.max(-90, Math.min(90, p.meanLatitude - row * p.dX / 110e3))));
-            }
-            return largest;
-        }
-        return 0;
-    }
-
-    // Same formula as max_stable_dt in shallow_water_model.py.
-    function maxStableStep(p) {
-        const wave = 8 * p.G * p.HBackground / p.dX ** 2;
-        return Math.sqrt(8) / (Math.sqrt(wave + largestCoriolis(p) ** 2) + p.dragConst);
-    }
 
     // The step to run with. Automatic mode only ever lowers it.
     function chooseStep(p) {
